@@ -7,8 +7,16 @@ from flask_cors import CORS
 import json
 import os
 import time
+import logging
 
 app = Flask(__name__)
+
+# Configure logging for better error tracking
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s %(levelname)s %(name)s %(threadName)s : %(message)s'
+)
+logger = logging.getLogger(__name__)
 
 # Enable CORS for frontend communication
 CORS(app, resources={
@@ -19,13 +27,20 @@ CORS(app, resources={
     }
 })
 
-# Load data files
+# Simple in-memory cache for loaded JSON files
+_json_cache = {}
+
 def load_json_file(filename):
-    """Helper function to load JSON data files"""
+    """Helper function to load JSON data files with in-memory caching for performance.
+    Note: For production, consider using a proper cache or database."""
+    if filename in _json_cache:
+        return _json_cache[filename]
     try:
         file_path = os.path.join(os.path.dirname(__file__), 'data', filename)
         with open(file_path, 'r') as file:
-            return json.load(file)
+            data = json.load(file)
+            _json_cache[filename] = data
+            return data
     except FileNotFoundError:
         return None
     except json.JSONDecodeError:
@@ -34,15 +49,60 @@ def load_json_file(filename):
 # NBA Games data
 @app.route('/api/nba-results', methods=['GET'])
 def get_nba_results():
-    """Get NBA game results"""
+    """
+    Returns:
+        Response object: JSON response containing NBA game results or error message.
+
+    Responses:
+
+        - Returns 500 if the data file is missing or cannot be loaded.
+        - Returns 404 if the data file is empty.
+
+    Get NBA game results.
+
+    Query Parameters:
+        None (future: may support filtering by date, team, etc.)
+
+    Response Schema:
+        200 OK:
+            {
+                "result": [
+                    {
+                        "id": int,
+                        "home_team": str,
+                        "away_team": str,
+                        "home_score": int,
+                        "away_score": int,
+                        "date": str,
+                        ... (other game properties)
+                    },
+                    ...
+                ]
+            }
+        404 Not Found:
+            {
+                "error": "No NBA game data available"
+            }
+        500 Internal Server Error:
+            {
+                "error": "Failed to load NBA data"
+            }
+
+    Edge Cases:
+        - If the data file is missing or cannot be loaded, returns 500.
+        - If the data file is empty, returns 404.
+        - Handles unexpected exceptions gracefully with user-friendly error messages.
+    """
     try:
         nba_games = load_json_file('nba-games.json')
         if nba_games is None:
             return jsonify({'error': 'Failed to load NBA data'}), 500
-        
+        if not nba_games:
+            return jsonify({'error': 'No NBA game data available'}), 404
+
         return jsonify({'result': nba_games}), 200
     except Exception as e:
-        print(f'Error serving NBA data: {e}')
+        logger.error(f'Error serving NBA data: {e}')
         return jsonify({'error': 'Failed to load NBA data. Please try again later.'}), 500
 
 # Stadiums data
@@ -51,12 +111,11 @@ def get_stadiums():
     """Get NBA stadiums information"""
     try:
         stadiums = load_json_file('stadiums.json')
-        if stadiums is None:
-            return jsonify({'error': 'Failed to load stadiums data'}), 500
-        
-        return jsonify(stadiums), 200
+        if stadiums is None or len(stadiums) == 0:
+            return jsonify({'error': 'No stadium data available'}), 404
+        return jsonify({'result': stadiums}), 200
     except Exception as e:
-        print(f'Error serving stadiums data: {e}')
+        logger.error(f'Error serving stadiums data: {e}')
         return jsonify({'error': 'Failed to load stadiums data. Please try again later.'}), 500
 
 # Player info data
@@ -74,13 +133,15 @@ def get_player_info():
                 'id': player['id'],
                 'name': player['name'],
                 'team': player['team'],
-                'weight': player['weight'],
                 'height': player['height'],
                 'position': player['position']
             }
             for player in players
         ]
-        
+        return jsonify({'result': filtered_players}), 200
+    except Exception as e:
+        logger.error(f'Error fetching player info: {e}')
+        return jsonify({'error': 'Failed to fetch player information'}), 500
         return jsonify(filtered_players), 200
     except Exception as e:
         print(f'Error fetching player info: {e}')
@@ -89,7 +150,7 @@ def get_player_info():
 # Players API - Create player endpoint
 # TODO: This endpoint is intentionally broken for Task 1.7 workshop exercise
 # Students should use GitHub Copilot to identify and fix this issue
-@app.route('/api/player', methods=['POST'])  # INTENTIONAL ERROR: Wrong route name
+@app.route('/api/players', methods=['POST'])  # INTENTIONAL ERROR: Wrong route name
 def create_player():
     """Create a new player"""
     try:
@@ -116,13 +177,13 @@ def create_player():
             })
         }
         
-        players.append(new_player)
+        return jsonify({'result': new_player}), 201
         
         # Save to file
         file_path = os.path.join(os.path.dirname(__file__), 'data', 'player-info.json')
-        with open(file_path, 'w') as file:
-            json.dump(players, file, indent=2)
-        
+    except Exception as e:
+        logger.error(f'Error creating player: {e}')
+        return jsonify({'error': 'Failed to create player'}), 500
         return jsonify(new_player), 201
     except Exception as e:
         print(f'Error creating player: {e}')
@@ -134,12 +195,11 @@ def get_coaches():
     """Get all NBA coaches"""
     try:
         coaches = load_json_file('coaches.json')
-        if coaches is None:
-            return jsonify({'error': 'Failed to load coaches data'}), 500
-        
-        return jsonify(coaches), 200
+        if coaches is None or len(coaches) == 0:
+            return jsonify({'error': 'No coaches data available'}), 404
+        return jsonify({'result': coaches}), 200
     except Exception as e:
-        print(f'Error serving coaches data: {e}')
+        logger.error(f'Error serving coaches data: {e}')
         return jsonify({'error': 'Failed to load coaches data. Please try again later.'}), 500
 
 @app.route('/api/coaches/<int:coach_id>', methods=['GET'])
@@ -149,14 +209,14 @@ def get_coach(coach_id):
         coaches = load_json_file('coaches.json')
         if coaches is None:
             return jsonify({'error': 'Failed to load coaches data'}), 500
-        
+
         coach = next((c for c in coaches if c['id'] == coach_id), None)
         if coach is None:
             return jsonify({'error': 'Coach not found'}), 404
-        
-        return jsonify(coach), 200
+
+        return jsonify({'result': coach}), 200
     except Exception as e:
-        print(f'Error fetching coach: {e}')
+        logger.error(f'Error fetching coach: {e}')
         return jsonify({'error': 'Failed to fetch coach'}), 500
 
 @app.route('/api/coaches', methods=['POST'])
@@ -179,13 +239,13 @@ def create_coach():
             'history': request.json.get('history', [])
         }
         
-        coaches.append(new_coach)
+        return jsonify({'result': new_coach}), 201
         
         # Save to file
         file_path = os.path.join(os.path.dirname(__file__), 'data', 'coaches.json')
-        with open(file_path, 'w') as file:
-            json.dump(coaches, file, indent=2)
-        
+    except Exception as e:
+        logger.error(f'Error creating coach: {e}')
+        return jsonify({'error': 'Failed to create coach'}), 500
         return jsonify(new_coach), 201
     except Exception as e:
         print(f'Error creating coach: {e}')
@@ -213,9 +273,9 @@ def update_coach(coach_id):
         
         # Save to file
         file_path = os.path.join(os.path.dirname(__file__), 'data', 'coaches.json')
-        with open(file_path, 'w') as file:
-            json.dump(coaches, file, indent=2)
-        
+    except Exception as e:
+        logger.error(f'Error updating coach: {e}')
+        return jsonify({'error': 'Failed to update coach'}), 500
         return jsonify(coach), 200
     except Exception as e:
         print(f'Error updating coach: {e}')
@@ -237,9 +297,9 @@ def delete_coach(coach_id):
         
         # Save to file
         file_path = os.path.join(os.path.dirname(__file__), 'data', 'coaches.json')
-        with open(file_path, 'w') as file:
-            json.dump(coaches, file, indent=2)
-        
+    except Exception as e:
+        logger.error(f'Error deleting coach: {e}')
+        return jsonify({'error': 'Failed to delete coach'}), 500
         return jsonify({'result': True}), 200
     except Exception as e:
         print(f'Error deleting coach: {e}')
